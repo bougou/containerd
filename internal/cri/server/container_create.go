@@ -37,6 +37,7 @@ import (
 
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/containers"
+	"github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/internal/cri/annotations"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	cio "github.com/containerd/containerd/v2/internal/cri/io"
@@ -348,6 +349,41 @@ func (c *criService) createContainer(r *createContainerRequest) (_ string, retEr
 	if err != nil {
 		return "", err
 	}
+
+	snapshotLabels := map[string]string{
+		"containerd.io/snapshot/pod.namespace":  r.podSandboxConfig.GetMetadata().GetNamespace(),
+		"containerd.io/snapshot/pod.name":       r.podSandboxConfig.GetMetadata().GetName(),
+		"containerd.io/snapshot/container.name": r.containerName,
+		"containerd.io/snapshot/container.id":   r.containerID,
+		"containerd.io/snapshot/sandbox.id":     r.sandboxID,
+	}
+	for k, v := range r.podSandboxConfig.Annotations {
+		if strings.HasPrefix(k, "containerd.io/snapshot.") {
+			k = strings.Replace(k, "containerd.io/snapshot.", "containerd.io/snapshot/", 1)
+			snapshotLabels[k] = v
+		}
+	}
+
+	persistent := r.podSandboxConfig.Annotations["containerd.io/snapshot.persistent"]
+	persistentBaseDir := r.podSandboxConfig.Annotations["containerd.io/snapshot.persistent.base"]
+	persistentContainers := r.podSandboxConfig.Annotations["containerd.io/snapshot.persistent.containers"]
+
+	delete(snapshotLabels, "containerd.io/snapshot/persistent")
+	delete(snapshotLabels, "containerd.io/snapshot/persistent.base")
+	delete(snapshotLabels, "containerd.io/snapshot/persistent.containers")
+	if persistent == "true" && persistentBaseDir != "" && persistentContainers != "" {
+		containers := strings.Split(persistentContainers, ",")
+		for _, container := range containers {
+			if r.containerName == strings.TrimSpace(container) {
+				snapshotLabels["containerd.io/snapshot/persistent"] = "true"
+				snapshotLabels["containerd.io/snapshot/persistent.base"] = strings.TrimSpace(persistentBaseDir)
+				break
+			}
+		}
+	}
+
+	log.G(r.ctx).Infof("Snapshot labels for container %s: %v", r.containerID, snapshotLabels)
+	sOpts = append(sOpts, snapshots.WithLabels(snapshotLabels))
 
 	// Set snapshotter before any other options.
 	opts := []containerd.NewContainerOpts{

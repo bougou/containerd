@@ -518,6 +518,47 @@ func (o *snapshotter) createSnapshot(ctx context.Context, kind snapshots.Kind, k
 		}
 
 		path = filepath.Join(snapshotDir, s.ID)
+
+		log.G(ctx).Infof("Creating snapshot with labels=%s", info.Labels)
+		persistent := info.Labels["containerd.io/snapshot/persistent"]
+		persistentBaseDir := info.Labels["containerd.io/snapshot/persistent.base"]
+		if persistent == "true" && persistentBaseDir != "" {
+			podNamespace := info.Labels["containerd.io/snapshot/pod.namespace"]
+			podName := info.Labels["containerd.io/snapshot/pod.name"]
+			containerName := info.Labels["containerd.io/snapshot/container.name"]
+			persistentDir := filepath.Join(persistentBaseDir, fmt.Sprintf("%s_%s_%s", podNamespace, podName, containerName))
+			log.G(ctx).Infof("Creating snapshot persistent dir with persistentDir=%s", persistentDir)
+
+			persistentDirInfo, err := os.Lstat(persistentDir)
+			switch {
+			case err == nil && persistentDirInfo.Mode()&os.ModeSymlink != 0:
+				log.G(ctx).Infof("Reusing symlinked snapshot persistent dir with persistentDir=%s", persistentDir)
+			case err == nil && !persistentDirInfo.IsDir():
+				return fmt.Errorf("persistent path (%s) is not a directory or symlink", persistentDir)
+			case err == nil:
+				if err := o.prepareDirectoryWithDir(ctx, snapshotDir, kind, persistentDir); err != nil {
+					return fmt.Errorf("failed to prepare persistent directory (%s): %w", persistentDir, err)
+				}
+			case os.IsNotExist(err):
+				if err := os.MkdirAll(persistentDir, 0755); err != nil {
+					return fmt.Errorf("failed to create persistent directory (%s): %w", persistentDir, err)
+				}
+				if err := o.prepareDirectoryWithDir(ctx, snapshotDir, kind, persistentDir); err != nil {
+					return fmt.Errorf("failed to prepare persistent directory (%s): %w", persistentDir, err)
+				}
+			default:
+				return fmt.Errorf("failed to stat persistent path (%s): %w", persistentDir, err)
+			}
+
+			log.G(ctx).Infof("Symlink snapshot from %s to %s", persistentDir, path)
+			if err := os.Symlink(persistentDir, path); err != nil {
+				return fmt.Errorf("failed to symlink persistent directory (%s) to (%s): %w", persistentDir, path, err)
+			}
+			td = ""
+			return nil
+		}
+
+		log.G(ctx).Infof("Rename snapshot from %s to %s", td, path)
 		if err = os.Rename(td, path); err != nil {
 			return fmt.Errorf("failed to rename: %w", err)
 		}
@@ -547,6 +588,20 @@ func (o *snapshotter) prepareDirectory(ctx context.Context, snapshotDir string, 
 	}
 
 	return td, nil
+}
+
+func (o *snapshotter) prepareDirectoryWithDir(ctx context.Context, snapshotDir string, kind snapshots.Kind, dir string) error {
+	if err := os.MkdirAll(filepath.Join(dir, "fs"), 0755); err != nil {
+		return err
+	}
+
+	if kind == snapshots.KindActive {
+		if err := os.MkdirAll(filepath.Join(dir, "work"), 0711); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (o *snapshotter) mounts(s storage.Snapshot, info snapshots.Info) []mount.Mount {
