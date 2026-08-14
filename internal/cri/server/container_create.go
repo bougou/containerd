@@ -364,6 +364,16 @@ func (c *criService) createContainer(r *createContainerRequest) (_ string, retEr
 		}
 	}
 
+	quotaSizes := r.podSandboxConfig.Annotations["containerd.io/snapshot.overlay.quota.sizes"]
+	delete(snapshotLabels, "containerd.io/snapshot/overlay.quota.sizes")
+	for _, quota := range strings.Split(quotaSizes, ",") {
+		parts := strings.SplitN(quota, "=", 2)
+		if len(parts) == 2 && strings.TrimSpace(parts[0]) == r.containerName {
+			snapshotLabels["containerd.io/snapshot/overlay.quota.size"] = strings.TrimSpace(parts[1])
+			break
+		}
+	}
+
 	persistent := r.podSandboxConfig.Annotations["containerd.io/snapshot.persistent"]
 	persistentBaseDir := r.podSandboxConfig.Annotations["containerd.io/snapshot.persistent.base"]
 	persistentContainers := r.podSandboxConfig.Annotations["containerd.io/snapshot.persistent.containers"]

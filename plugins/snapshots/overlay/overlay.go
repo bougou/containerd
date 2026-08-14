@@ -564,6 +564,10 @@ func (o *snapshotter) createSnapshot(ctx context.Context, kind snapshots.Kind, k
 		}
 		td = ""
 
+		if err := o.applyQuota(ctx, path, s.ID, kind, info); err != nil {
+			return err
+		}
+
 		return nil
 	}); err != nil {
 		return nil, err
